@@ -142,6 +142,20 @@ function log(msg: string) {
 const KEYCHAIN_SERVICE = "Claude Code-credentials";
 const ANTHROPIC_BETA = "oauth-2025-04-20";
 
+function readAuthToken(): string | undefined {
+  return readKeychainToken() ?? readCredentialsFileToken();
+}
+
+function readCredentialsFileToken(): string | undefined {
+  try {
+    const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+    const creds = JSON.parse(fs.readFileSync(path.join(configDir, ".credentials.json"), "utf-8"));
+    return creds?.claudeAiOauth?.accessToken;
+  } catch {
+    return undefined;
+  }
+}
+
 function readKeychainToken(): string | undefined {
   if (process.platform !== "darwin") return undefined;
   try {
@@ -163,9 +177,9 @@ function readKeychainToken(): string | undefined {
 }
 
 function bootstrapFetch() {
-  const token = readKeychainToken();
+  const token = readAuthToken();
   if (!token) {
-    log("Bootstrap: no keychain token found, skipping");
+    log("Bootstrap: no auth token found, skipping");
     return;
   }
 
@@ -244,7 +258,7 @@ function backgroundFetch() {
     return;
   }
 
-  const token = readKeychainToken();
+  const token = readAuthToken();
   if (!token) return;
 
   log("Background poll: fetching usage data...");

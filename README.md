@@ -49,7 +49,7 @@ If you're on a Claude Code subscription, you're rate-limited on both a **5-hour 
 - **Progress bar or circles** — choose Unicode block characters or filled circles (`●●●○○`)
 - **Reset countdown** — ticks every 30 seconds; shows `2d 6h` for long weekly windows
 - **Zero extra API calls** — passively reads Claude Code's own `/api/oauth/usage` responses via Node.js `diagnostics_channel`
-- **Bootstrap on reload** — one API call on activation (via macOS Keychain OAuth) for instant fresh data
+- **Bootstrap on reload** — one API call on activation (via macOS Keychain OAuth, or `~/.claude/.credentials.json` on Linux) for instant fresh data
 - **Background poll** — fetches fresh data every 5 minutes with proper `Retry-After` backoff on 429s
 - **Persisted state** — last known usage survives VS Code restarts, so you never see a blank bar at startup
 - **Click to refresh** — click the status bar to force an immediate fetch
@@ -80,7 +80,7 @@ Claude Code (the VS Code extension) and Claude Usage Bar both run inside the sam
 
 When Claude Code calls `/api/oauth/usage` as part of its own UI rendering, the extension reads the response body passively — **zero extra network calls, zero extra auth**.
 
-On activation, a single bootstrap call fetches fresh data immediately using OAuth credentials from the macOS Keychain. After that, every update flows in via passive interception.
+On activation, a single bootstrap call fetches fresh data immediately using the OAuth token Claude Code already stores: the macOS Keychain on macOS, or `~/.claude/.credentials.json` on Linux. After that, every update flows in via passive interception.
 
 ```
 ┌──────────────────────────────────────────┐
@@ -128,7 +128,8 @@ code --install-extension claude-usage-bar-0.3.5.vsix
 
 - **Claude Code** VS Code extension — [install from Anthropic](https://claude.ai/download) and sign in (OAuth, not API key)
 - **macOS** — bootstrap fetch uses the macOS Keychain via the `security` CLI
-  - _Windows / Linux support is tracked in [issues](https://github.com/Harsh1210/claude-usage-bar/issues)._
+- **Linux** — bootstrap fetch reads the OAuth token from `~/.claude/.credentials.json` (or `$CLAUDE_CONFIG_DIR/.credentials.json`)
+  - _Windows support is tracked in [issues](https://github.com/Harsh1210/claude-usage-bar/issues)._
 
 ---
 
@@ -156,7 +157,7 @@ Access via Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`):
 
 ## Known Limitations
 
-- **macOS only** — bootstrap depends on the `security` CLI for OAuth keychain access
+- **macOS and Linux only** — Windows is untested
 - **Claude AI login required** — API-key auth for Claude Code is not supported (the usage endpoint is OAuth-scoped)
 - Usage refreshes **when Claude Code itself fetches usage data** (on panel open or explicit refresh) — not after every prompt you send. Click the status bar for an immediate refresh if you need fresher numbers.
 
