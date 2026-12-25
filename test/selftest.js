@@ -516,6 +516,26 @@ async function main() {
   assert.match(item.text, / 29% /, `unreadable limits: number must stay, got "${item.text}"`);
   assert.match(item.tooltip, NO_DATA);
 
+  // A terminal session can re-stamp an old number: within one window usage only rises.
+  const reset = Math.floor(now()) + 3 * 3600;
+  apiStatus = 200;
+  apiBody = JSON.stringify({ seven_day: { utilization: 11.0, resets_at: new Date(reset * 1000).toISOString() } });
+  fs.rmSync(dataFile, { force: true });
+  const api = {};
+  freshStart(api);
+  apiStatus = 503;
+  const terminal = (used_percentage, resets_at) => {
+    const state = { lastReading: { ...api.lastReading, at: Date.now() - 2 * HOUR } };
+    return fromData({ seven_day: { used_percentage, resets_at } }, state);
+  };
+  item = terminal(2, reset + 30);
+  assert.match(item.text, /W: .* 11% /, `outdated file: got "${item.text}"`);
+  assert.match(item.tooltip, /Last updated 2h 0m ago/);
+  assert.match(item.tooltip, /Usage check failed \(HTTP 503\)\./);
+  assert.match(terminal(12, reset).text, /W: .* 12% /);
+  assert.match(terminal(2, reset + 7 * 86400).text, /W: .* 2% /, "a new week starts low");
+  fs.unlinkSync(dataFile);
+
   ctx.subscriptions.forEach((d) => d.dispose());
   console.log("selftest: all checks passed");
   process.exit(0);

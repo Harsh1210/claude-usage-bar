@@ -571,7 +571,12 @@ function readDataFile() {
     ] as const) {
       const resetsAt = parseResetsAt(window?.resets_at);
       const expired = resetsAt !== undefined && resetsAt <= Date.now() / 1000;
-      if (!isNumber(window?.used_percentage) || expired) {
+      // The script stamps the current time on every redraw, so an idle session can
+      // rewrite an old number: within one window usage only rises
+      const current = cachedRateLimit[key];
+      const outdated = resetsAt !== undefined && current?.resetsAt !== undefined &&
+        Math.abs(current.resetsAt - resetsAt) <= 60 && window?.used_percentage / 100 < current.utilization;
+      if (!isNumber(window?.used_percentage) || expired || outdated) {
         carried ||= !!cachedRateLimit[key];
         continue;
       }

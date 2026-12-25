@@ -42,7 +42,7 @@ If you're on a Claude Code subscription, you're rate-limited on a **weekly cap**
 
 ## Features
 
-- **Live usage bar** — `S: ████████░░ 82% · 1h 12m` in the status bar, always visible
+- **Live usage bar** — `S: ●●●●●●●●○○ 82% · 1h 12m` in the status bar, always visible
 - **Session (5h) and weekly (7d) limits** tracked separately, with per-limit hover breakdown
 - **Display mode** — show session, weekly, or both via settings or a command
 - **Shows the limit you have** — if your plan reports only a weekly or only a 5-hour limit, the bar shows that one, whatever the display mode
@@ -156,7 +156,7 @@ Access via Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`):
 - **A reply without usage data no longer shows 0%** — your last number stays
 - **Above 100%** — a reading above 100% no longer breaks the bar
 - **Accounts with no limits** see `Claude: no limits reported`, and `weekly` mode shows the session limit when there is no weekly one
-- **Bad terminal data is ignored** — expired or non-numeric values no longer reach the bar
+- **Bad terminal data is ignored** — expired, non-numeric or outdated values no longer reach the bar
 
 After upgrading, the bar says `Waiting for Claude...` until the first successful check.
 
