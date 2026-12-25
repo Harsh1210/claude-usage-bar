@@ -39,10 +39,9 @@ let fileWatcher: fs.FSWatcher | undefined;
 let displayRefreshInterval: ReturnType<typeof setInterval> | undefined;
 let pollInterval: ReturnType<typeof setTimeout> | undefined;
 let cachedRateLimit: RateLimitInfo = {};
-// True once a usage response arrived — a missing window then means 0%, not "unknown" (#16)
-let hasData = false;
-let lastGoodText: string | undefined;
-let lastGoodTooltip: string | undefined;
+// Epoch ms of the reading in cachedRateLimit; undefined means there is none yet.
+let lastUpdated: number | undefined;
+let lastFailure: string | undefined;
 let extensionContext: vscode.ExtensionContext;
 let activeDisplayMode: string = "session";
 let outputChannel: vscode.OutputChannel;
@@ -67,9 +66,12 @@ export function activate(context: vscode.ExtensionContext) {
     .getConfiguration("claudeUsageBar")
     .get<string>("displayMode", "session");
 
-  // Restore persisted state
-  lastGoodText = context.globalState.get<string>("lastGoodText");
-  lastGoodTooltip = context.globalState.get<string>("lastGoodTooltip");
+  // Restore the last reading; drop the finished text that older versions saved
+  const saved = context.globalState.get<{ rateLimit: RateLimitInfo; at: number }>("lastReading");
+  cachedRateLimit = saved?.rateLimit ?? {};
+  lastUpdated = saved?.at;
+  context.globalState.update("lastGoodText", undefined);
+  context.globalState.update("lastGoodTooltip", undefined);
 
   rateLimitBarItem = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Right,
@@ -78,15 +80,12 @@ export function activate(context: vscode.ExtensionContext) {
   rateLimitBarItem.command = "claudeUsageBar.refreshRateLimit";
   context.subscriptions.push(rateLimitBarItem);
 
-  // Show persisted state or waiting message
-  if (lastGoodText) {
-    rateLimitBarItem.text = lastGoodText;
-    rateLimitBarItem.tooltip = lastGoodTooltip ?? "Click to refresh";
-  } else {
-    rateLimitBarItem.text = "$(pulse) Waiting for Claude...";
-    rateLimitBarItem.tooltip =
-      "Claude Usage Bar\n──────────────────────\nWaiting for usage data.\nSend a message in Claude to see usage.";
-  }
+  // Show the waiting message, then the saved reading over it if there is one
+  rateLimitBarItem.text = "$(pulse) Waiting for Claude...";
+  rateLimitBarItem.tooltip =
+    "Claude Usage Bar\n──────────────────────\nWaiting for usage data.\nSend a message in Claude to see usage.";
+  resetExpiredLimits();
+  updateDisplay();
   rateLimitBarItem.show();
 
   sessionInfoItem = vscode.window.createStatusBarItem(
@@ -187,7 +186,7 @@ function bootstrapFetch() {
   if (!token) {
     log("Bootstrap: no Claude Code credentials found (keychain or ~/.claude/.credentials.json), skipping");
     // Say so instead of a misleading "Usage OK" (#15). Keep last known data if we have it.
-    if (!lastGoodText) {
+    if (lastUpdated === undefined) {
       rateLimitBarItem.text = "$(warning) Claude: not signed in";
       rateLimitBarItem.tooltip =
         "Claude Usage Bar\n──────────────────────\nNo Claude Code credentials found on this machine.\nSign in to Claude Code here, then click to refresh.";
@@ -217,8 +216,8 @@ function bootstrapFetch() {
         log(`Bootstrap: got usage data`);
         processUsageResponse(body);
       } else {
-        log(`Bootstrap: HTTP ${res.statusCode}, clearing stale cache`);
-        clearStaleState();
+        log(`Bootstrap: HTTP ${res.statusCode}`);
+        recordFailure(`Usage check failed (HTTP ${res.statusCode}).`);
       }
     });
   });
@@ -230,21 +229,6 @@ function bootstrapFetch() {
     log("Bootstrap: timeout, using persisted state");
   });
   req.end();
-}
-
-function clearStaleState() {
-  cachedRateLimit = {};
-  hasData = false;
-  lastGoodText = undefined;
-  lastGoodTooltip = undefined;
-  extensionContext.globalState.update("lastGoodText", undefined);
-  extensionContext.globalState.update("lastGoodTooltip", undefined);
-  rateLimitBarItem.text = "$(pulse) Waiting for Claude...";
-  rateLimitBarItem.tooltip =
-    "Claude Usage Bar\n──────────────────────\nWaiting for usage data.\nSend a message in Claude to see usage.";
-  rateLimitBarItem.backgroundColor = undefined;
-  rateLimitBarItem.color = undefined;
-  rateLimitBarItem.show();
 }
 
 // ── Background Poll ──────────────────────────────────────────────
@@ -474,27 +458,53 @@ function normalizeUtilization(value: number): number {
   return value / 100;
 }
 
+/** Stores the reading in cachedRateLimit, taken at `at` (epoch ms), and draws it. */
+function saveReading(at: number) {
+  lastUpdated = at;
+  lastFailure = undefined;
+  extensionContext.globalState.update("lastReading", { rateLimit: cachedRateLimit, at });
+  updateDisplay();
+}
+
+/** A failed check never touches the reading — it only adds the reason to the hover text. */
+function recordFailure(reason: string) {
+  lastFailure = reason;
+  if (lastUpdated !== undefined) {
+    updateDisplay();
+    return;
+  }
+  rateLimitBarItem.text = "$(pulse) Waiting for Claude...";
+  rateLimitBarItem.tooltip = `Claude Usage Bar\n──────────────────────\n${reason}`;
+}
+
+const NO_USAGE_DATA = "Claude's reply had no usage data.";
+
 function processUsageResponse(body: string) {
   try {
     const parsed = JSON.parse(body);
     log(`Intercepted usage data: ${body.slice(0, 200)}`);
 
+    const isUsage = parsed !== null && typeof parsed === "object" &&
+      ["five_hour", "seven_day", "seven_day_sonnet"].some((key) => key in parsed);
+    if (!isUsage) {
+      recordFailure(NO_USAGE_DATA);
+      return;
+    }
     cachedRateLimit = {};
-    hasData = true;
 
-    if (parsed.five_hour?.utilization != null) {
+    if (Number.isFinite(parsed.five_hour?.utilization)) {
       cachedRateLimit.fiveHour = {
         utilization: normalizeUtilization(parsed.five_hour.utilization),
         resetsAt: parseResetsAt(parsed.five_hour.resets_at),
       };
     }
-    if (parsed.seven_day?.utilization != null) {
+    if (Number.isFinite(parsed.seven_day?.utilization)) {
       cachedRateLimit.sevenDay = {
         utilization: normalizeUtilization(parsed.seven_day.utilization),
         resetsAt: parseResetsAt(parsed.seven_day.resets_at),
       };
     }
-    if (parsed.seven_day_sonnet?.utilization != null) {
+    if (Number.isFinite(parsed.seven_day_sonnet?.utilization)) {
       cachedRateLimit.sevenDaySonnet = {
         utilization: normalizeUtilization(parsed.seven_day_sonnet.utilization),
         resetsAt: parseResetsAt(parsed.seven_day_sonnet.resets_at),
@@ -511,10 +521,11 @@ function processUsageResponse(body: string) {
       };
     }
 
-    updateDisplay();
+    saveReading(Date.now());
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     log(`Error parsing intercepted response: ${msg}`);
+    recordFailure(NO_USAGE_DATA);
   }
 }
 
@@ -569,9 +580,8 @@ function readDataFile() {
       };
     }
 
-    if (parsed.rate_limits) hasData = true;
     log(`Read statusLine file data (age: ${Math.floor(age)}s)`);
-    updateDisplay();
+    if (parsed.rate_limits) saveReading(parsed.timestamp * 1000);
   } catch {
     /* optional */
   }
@@ -677,10 +687,13 @@ function updateSessionInfo() {
 
 function formatTimeRemaining(epochSeconds: number): string {
   const diff = Math.floor(epochSeconds - Date.now() / 1000);
-  if (diff <= 0) return "soon";
-  const days = Math.floor(diff / 86400);
-  const hours = Math.floor((diff % 86400) / 3600);
-  const minutes = Math.floor((diff % 3600) / 60);
+  return diff <= 0 ? "soon" : formatDuration(diff);
+}
+
+function formatDuration(seconds: number): string {
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
   if (days > 0) return `${days}d ${hours}h`;
   if (hours > 0) return `${hours}h ${minutes}m`;
   return `${minutes}m`;
@@ -728,42 +741,33 @@ function formatLimitText(
 }
 
 function updateDisplay() {
-  const showSession = activeDisplayMode === "session" || activeDisplayMode === "both";
-  // No 5-hour window reported (the plan has no such limit): show weekly instead.
+  if (lastUpdated === undefined) return; // keep "Waiting for Claude\u2026" / "not signed in"
+
+  // Only reported limits are drawn; each mode falls back to the other when its own is missing.
   const sessionLimit = cachedRateLimit.fiveHour;
-  const showWeekly = activeDisplayMode !== "session" || !sessionLimit;
-
-  // Once a response arrived, a missing weekly window means nothing used yet: show 0%,
-  // never a vague "Usage OK" that hides the number (#16).
-  const zero = hasData ? { utilization: 0, resetsAt: undefined } : undefined;
-  const weeklyLimit =
-    cachedRateLimit.sevenDay ?? cachedRateLimit.sevenDaySonnet ?? zero;
-
-  const hasSession = showSession && sessionLimit;
-  const hasWeekly = showWeekly && weeklyLimit;
-
-  // No data yet \u2014 keep "Waiting for Claude\u2026" / "not signed in" / last known text.
-  if (!hasSession && !hasWeekly) return;
+  const weeklyLimit = cachedRateLimit.sevenDay ?? cachedRateLimit.sevenDaySonnet;
+  const showSession = sessionLimit && (activeDisplayMode !== "weekly" || !weeklyLimit);
+  const showWeekly = weeklyLimit && (activeDisplayMode !== "session" || !sessionLimit);
 
   const parts: string[] = [];
   const pcts: number[] = [];
 
-  if (hasSession) {
+  if (showSession) {
     parts.push(
       formatLimitText("S:", sessionLimit.utilization, sessionLimit.resetsAt, showsBar("session"))
     );
     pcts.push(toPct(sessionLimit.utilization));
   }
-  if (hasWeekly) {
+  if (showWeekly) {
     parts.push(
       formatLimitText("W:", weeklyLimit.utilization, weeklyLimit.resetsAt, showsBar("weekly"))
     );
     pcts.push(toPct(weeklyLimit.utilization));
   }
 
-  const text = `$(pulse) ${parts.join("  ")}`;
+  const text = parts.length ? `$(pulse) ${parts.join("  ")}` : "$(pulse) Claude: no limits reported";
 
-  const maxPct = Math.max(...pcts);
+  const maxPct = Math.max(...pcts); // -Infinity with no limits: no colour
   if (maxPct >= 90) {
     rateLimitBarItem.backgroundColor = new vscode.ThemeColor(
       "statusBarItem.errorBackground"
@@ -805,22 +809,20 @@ function updateDisplay() {
     const eu = cachedRateLimit.extraUsage;
     if (eu.usedCredits != null && eu.monthlyLimit != null) {
       lines.push(
-        `Extra usage:    $${eu.usedCredits.toFixed(0)}/$${eu.monthlyLimit} (${toPct(eu.utilization ?? 0)}%)`
+        `Extra usage:    $${eu.usedCredits.toFixed(0)}/$${eu.monthlyLimit}` +
+          (eu.utilization != null ? ` (${toPct(eu.utilization)}%)` : "")
       );
     }
   }
 
-  lines.push("", "Updates automatically with Claude API responses");
+  const age = (Date.now() - lastUpdated) / 1000;
+  lines.push("", `Last updated ${age < 60 ? "just now" : `${formatDuration(age)} ago`}`);
+  if (lastFailure) lines.push(lastFailure);
 
+  if (text !== rateLimitBarItem.text) log(`Status bar: ${text}`);
   rateLimitBarItem.text = text;
   rateLimitBarItem.tooltip = lines.join("\n");
   rateLimitBarItem.show();
-
-  if (text !== lastGoodText) log(`Status bar: ${text}`);
-  lastGoodText = text;
-  lastGoodTooltip = lines.join("\n");
-  extensionContext.globalState.update("lastGoodText", lastGoodText);
-  extensionContext.globalState.update("lastGoodTooltip", lastGoodTooltip);
 }
 
 export function deactivate() {

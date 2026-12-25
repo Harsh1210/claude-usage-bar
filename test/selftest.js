@@ -13,16 +13,21 @@ process.env.HOME = HOME;
 process.env.USERPROFILE = HOME;
 Object.defineProperty(process, "platform", { value: "linux" });
 
-// Fake usage API: returns `apiBody`, records the Authorization header.
+// Fake usage API: returns `apiBody` with `apiStatus`, records the Authorization header.
 let apiBody = "{}";
+let apiStatus = 200;
+let apiHeaders = {};
+let apiCalls = 0;
 let lastAuth;
 require("https").request = (opts, cb) => {
   lastAuth = opts.headers.Authorization;
+  apiCalls++;
   const req = new EventEmitter();
   req.destroy = () => {};
   req.end = () => {
     const res = new EventEmitter();
-    res.statusCode = 200;
+    res.statusCode = apiStatus;
+    res.headers = apiHeaders;
     cb(res);
     res.emit("data", apiBody);
     res.emit("end");
@@ -81,11 +86,21 @@ fs.writeFileSync(current, [
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const refresh = () => commands["claudeUsageBar.refresh"]();
 const BAR = /[●○]{10}/;
+const NO_DATA = /Claude's reply had no usage data\./;
+
+// Restarts the extension (fresh module) with the given globalState, returns its usage item.
+let ctx;
+function freshStart(state) {
+  ctx?.subscriptions.forEach((d) => d.dispose());
+  ctx = { subscriptions: [], globalState: { get: (k) => state[k], update: async (k, v) => { state[k] = v; } } };
+  delete require.cache[require.resolve("../out/extension.js")];
+  const first = items.length;
+  require("../out/extension.js").activate(ctx);
+  return items[first];
+}
 
 async function main() {
-  const state = {};
-  const ctx = { subscriptions: [], globalState: { get: (k) => state[k], update: async (k, v) => { state[k] = v; } } };
-  require("../out/extension.js").activate(ctx);
+  freshStart({});
   const [usage, session] = items;
   const seg = (label) => usage.text.split("  ").find((p) => p.includes(label));
 
@@ -126,7 +141,7 @@ async function main() {
   // Session mode, no 5-hour window: weekly drives the colour; utilization: null counts as none.
   apiBody = JSON.stringify({ five_hour: null, seven_day: { utilization: 95.0 } });
   refresh();
-  assert.equal(usage.backgroundColor.id, "statusBarItem.errorBackground");
+  assert.equal(usage.backgroundColor?.id, "statusBarItem.errorBackground");
   apiBody = JSON.stringify({ five_hour: { utilization: null }, seven_day: { utilization: 19.0 } });
   refresh();
   assert.match(usage.text, /W: .* 19%/);
@@ -137,11 +152,44 @@ async function main() {
   delete config.progressBar; apiBody = withSession;
   while (config.displayMode !== "both") commands["claudeUsageBar.switchDisplayMode"]();
 
-  // #16 — a response with no windows at all shows 0%, not "Usage OK".
+  // A 200 without usage data keeps the last reading and says why.
+  apiBody = JSON.stringify({ five_hour: null, seven_day: { utilization: 29.0, resets_at: future } });
+  refresh();
+  assert.match(usage.tooltip, /Last updated just now/);
+  for (const bad of ['{"error":{}}', "null", '"x"', "<html>"]) {
+    apiBody = bad;
+    refresh();
+    assert.match(usage.text, / 29% /, `${bad}: number must stay, got "${usage.text}"`);
+    assert.match(usage.tooltip, NO_DATA, bad);
+  }
+
+  // A reply that reports no limits says so — no invented 0%, no leftover colour.
+  apiBody = JSON.stringify({ five_hour: null, seven_day: { utilization: 95.0 } });
+  refresh();
+  assert.doesNotMatch(usage.tooltip, NO_DATA, "a good reply clears the failure");
   apiBody = JSON.stringify({ five_hour: null, seven_day: null });
   refresh();
-  assert.match(seg("W:"), / 0%/, `#16: expected W: 0%, got "${usage.text}"`);
-  assert.doesNotMatch(usage.text, /Usage OK/);
+  assert.equal(usage.text, "$(pulse) Claude: no limits reported");
+  assert.equal(usage.backgroundColor, undefined);
+  assert.match(usage.tooltip, /Last updated just now/);
+
+  // Weekly mode falls back to session; session mode falls back to weekly.
+  while (config.displayMode !== "weekly") commands["claudeUsageBar.switchDisplayMode"]();
+  apiBody = JSON.stringify({ five_hour: { utilization: 1.0 }, seven_day: null });
+  refresh();
+  assert.match(usage.text, /S: .* 1%/);
+  assert.doesNotMatch(usage.text, /W:/);
+  while (config.displayMode !== "session") commands["claudeUsageBar.switchDisplayMode"]();
+  apiBody = JSON.stringify({ seven_day: { utilization: 19.0 } });
+  refresh();
+  assert.match(usage.text, /W: .* 19%/);
+  while (config.displayMode !== "both") commands["claudeUsageBar.switchDisplayMode"]();
+
+  // Unreported or non-numeric percentages are never shown as 0% or NaN.
+  apiBody = JSON.stringify({ five_hour: { utilization: "?" }, seven_day: { utilization: 19.0 }, extra_usage: { is_enabled: true, monthly_limit: 50, used_credits: 3 } });
+  refresh();
+  assert.match(usage.tooltip, /Extra usage: +\$3\/\$50$/m);
+  assert.doesNotMatch(usage.text + usage.tooltip, /NaN|\b0%|S:/);
   apiBody = withSession; refresh();
 
   // #9 — progress bar per limit.
@@ -182,6 +230,42 @@ async function main() {
   fs.appendFileSync(current, turn("claude-opus-5-5", ctx80k) + "\n");
   await sleep(2500);
   assert.equal(session.visible, false, "showSessionInfo=false hides the item");
+
+  // Restart: the saved reading is redrawn with its age, and a failed check leaves it alone.
+  const HOUR = 3600e3;
+  const saved = (resetsAt) => ({ lastReading: { rateLimit: { sevenDay: { utilization: 0.29, resetsAt: resetsAt / 1000 } }, at: Date.now() - 2 * HOUR } });
+  apiStatus = 503;
+  let item = freshStart(saved(Date.now() + 3 * HOUR));
+  assert.match(item.text, /W: .* 29% /);
+  assert.match(item.tooltip, /Last updated 2h 0m ago/);
+  assert.match(item.tooltip, /Usage check failed \(HTTP 503\)\./);
+
+  // ...past its reset time it shows 0%.
+  item = freshStart(saved(Date.now() - HOUR));
+  assert.match(item.text, /W: .* 0%/);
+
+  // No reading: waiting, with the reason. Text saved by older versions is dropped.
+  const old = { lastGoodText: "$(pulse) W: 0%", lastGoodTooltip: "old" };
+  item = freshStart(old);
+  assert.equal(item.text, "$(pulse) Waiting for Claude...");
+  assert.match(item.tooltip, /Usage check failed \(HTTP 503\)\./);
+  assert.equal(old.lastGoodText, undefined);
+  assert.equal(old.lastGoodTooltip, undefined);
+
+  // The terminal data file counts as a reading, dated by its own timestamp.
+  const dataFile = path.join(HOME, ".claude", "usage-bar-data.json");
+  fs.writeFileSync(dataFile, JSON.stringify({ timestamp: Date.now() / 1000 - 3600, rate_limits: { seven_day: { used_percentage: 10 } } }));
+  const fromFile = {};
+  item = freshStart(fromFile);
+  assert.match(item.text, /W: .* 10%/);
+  assert.match(item.tooltip, /Last updated 1h 0m ago/);
+  assert.ok(fromFile.lastReading, "reading is saved");
+  fs.unlinkSync(dataFile);
+
+  // Signed out with an earlier reading: keep showing it.
+  fs.unlinkSync(path.join(HOME, ".claude", ".credentials.json"));
+  item = freshStart(saved(Date.now() + 3 * HOUR));
+  assert.match(item.text, /W: .* 29% /);
 
   ctx.subscriptions.forEach((d) => d.dispose());
   console.log("selftest: all checks passed");
