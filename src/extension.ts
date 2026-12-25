@@ -552,24 +552,30 @@ function readDataFile() {
     if (age > 6 * 3600) return; // too old
 
     // Not newer than the current reading: applying it could only undo or re-date that
-    if (lastUpdated !== undefined && parsed.timestamp * 1000 <= lastUpdated) return;
+    const at = Math.min(parsed.timestamp * 1000, Date.now()); // a future time is now
+    if (lastUpdated !== undefined && at <= lastUpdated) return;
 
     // statusLine format uses used_percentage (0-100), convert to 0-1
     let usable = false;
+    let carried = false; // a limit left over from the earlier reading
     for (const [key, window] of [
       ["fiveHour", parsed.rate_limits?.five_hour],
       ["sevenDay", parsed.rate_limits?.seven_day],
     ] as const) {
       const resetsAt = parseResetsAt(window?.resets_at);
       const expired = resetsAt !== undefined && resetsAt <= Date.now() / 1000;
-      if (!isNumber(window?.used_percentage) || expired) continue;
+      if (!isNumber(window?.used_percentage) || expired) {
+        carried ||= !!cachedRateLimit[key];
+        continue;
+      }
       cachedRateLimit[key] = { utilization: window.used_percentage / 100, resetsAt };
       usable = true;
     }
     if (!usable) return;
 
     log(`Read statusLine file data (age: ${Math.floor(age)}s)`);
-    saveReading(parsed.timestamp * 1000);
+    // The age shown covers every limit, so a carried one keeps the older time
+    saveReading(carried ? lastUpdated! : at);
   } catch {
     /* optional */
   }

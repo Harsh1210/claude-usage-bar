@@ -435,6 +435,25 @@ async function main() {
   const same = saved(Date.now() + 3 * HOUR);
   item = fromData({ seven_day: week }, same, same.lastReading.at / 1000);
   unchanged();
+  // A limit carried over from the earlier reading keeps that reading's age.
+  const both = () => {
+    const state = saved(Date.now() + 3 * HOUR);
+    state.lastReading.rateLimit.fiveHour = { utilization: 0.9, resetsAt: now() + 3600 };
+    return state;
+  };
+  item = fromData({ seven_day: week }, both());
+  assert.match(item.text, /S: 90% .*W: .* 40% /);
+  assert.match(item.tooltip, /Last updated 2h 0m ago/);
+  assert.doesNotMatch(item.tooltip, /Not signed in/, "an applied file still clears the reason");
+  item = fromData({ five_hour: { used_percentage: 12 }, seven_day: week }, both());
+  assert.match(item.tooltip, /Last updated just now/);
+  // A time in the future counts as now, so it can't block the next file.
+  const ahead = {};
+  fromData({ seven_day: week }, ahead, now() + 3600);
+  Date.now = () => realNow() + 60e3;
+  item = fromData({ seven_day: { used_percentage: 50 } }, ahead);
+  assert.match(item.text, /W: .* 50%/);
+  Date.now = realNow;
   fs.unlinkSync(dataFile);
 
   ctx.subscriptions.forEach((d) => d.dispose());
