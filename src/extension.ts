@@ -8,13 +8,14 @@ import * as diagnostics_channel from "diagnostics_channel";
 import { execFileSync } from "child_process";
 
 /**
- * Claude Usage Bar v0.4.1
+ * Claude Usage Bar v0.4.2
  *
  * How it works:
- * Uses Node.js diagnostics_channel to passively observe ALL HTTP requests
- * in the extension-host process. When Claude Code calls /api/oauth/usage,
- * we read the response body — zero extra API calls, can't be bypassed by
- * axios/follow-redirects/etc.
+ * Asks /api/oauth/usage for the usage limits at startup, about every 5 minutes
+ * and on click, with Claude Code's OAuth token. No messages are sent to Claude.
+ *
+ * Also uses Node.js diagnostics_channel to read the reply when Claude Code
+ * calls the same endpoint in this extension-host process.
  *
  * Also watches ~/.claude/usage-bar-data.json for statusLine data from
  * terminal Claude sessions.
@@ -60,7 +61,7 @@ export function activate(context: vscode.ExtensionContext) {
   outputChannel = vscode.window.createOutputChannel("Claude Usage Bar");
   context.subscriptions.push(outputChannel);
 
-  log("Extension activating (v0.4.1 — diagnostics_channel intercept)");
+  log("Extension activating (v0.4.2 — diagnostics_channel intercept)");
 
   // Initialize display mode from config (in-memory only after this point)
   activeDisplayMode = vscode.workspace
@@ -108,13 +109,13 @@ export function activate(context: vscode.ExtensionContext) {
     })
   );
 
-  // 1. Bootstrap: one API call to get fresh data immediately
+  // 1. Check usage now
   fetchUsage();
 
-  // 2. Subscribe to Node.js HTTP diagnostics to passively intercept usage calls
+  // 2. Also read Claude Code's own usage replies, when this process sees them
   installDiagnosticsIntercept();
 
-  // 3. Background poll every 5 min for fresh data between diagnostics_channel events
+  // 3. Check again about every 5 minutes
   startBackgroundPoll();
 
   // 4. Watch statusLine data file (for terminal Claude sessions)

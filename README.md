@@ -6,7 +6,7 @@
 
 **Your Claude Code rate-limit usage, always visible in the VS Code status bar.**
 
-Live session + weekly progress · color alerts at 70% / 90% · reset countdowns · zero extra API calls.
+Live session + weekly progress · color alerts at 70% / 90% · reset countdowns · never sends Claude a message.
 
 [![VS Code Marketplace Version](https://img.shields.io/visual-studio-marketplace/v/HarshAgarwal1012.claude-usage-bar?label=marketplace&color=007ACC)](https://marketplace.visualstudio.com/items?itemName=HarshAgarwal1012.claude-usage-bar)
 [![Installs](https://img.shields.io/visual-studio-marketplace/i/HarshAgarwal1012.claude-usage-bar)](https://marketplace.visualstudio.com/items?itemName=HarshAgarwal1012.claude-usage-bar)
@@ -20,7 +20,7 @@ Live session + weekly progress · color alerts at 70% / 90% · reset countdowns 
 
 If you're on a Claude Code subscription, you're rate-limited on a **weekly cap** and, on most plans, a **5-hour session window**. Claude's own panel surfaces this — but only when you open it. The moment you're heads-down coding in VS Code, you have no idea whether you're at 20% of your session or 95% and about to get cut off mid-refactor.
 
-**Claude Usage Bar** puts your real-time usage in the VS Code status bar so you can glance at it like any other dev metric. And it does it **without making a single extra API call** — it passively intercepts Claude Code's own usage responses via Node.js `diagnostics_channel`.
+**Claude Usage Bar** puts your real-time usage in the VS Code status bar so you can glance at it like any other dev metric. It checks your usage about every 5 minutes, the same way Claude Code does, and never sends Claude a message.
 
 ---
 
@@ -45,16 +45,16 @@ If you're on a Claude Code subscription, you're rate-limited on a **weekly cap**
 - **Live usage bar** — `S: ████████░░ 82% · 1h 12m` in the status bar, always visible
 - **Session (5h) and weekly (7d) limits** tracked separately, with per-limit hover breakdown
 - **Display mode** — show session, weekly, or both via settings or a one-keystroke toggle
-- **Weekly only when that's all there is** — if your plan has no 5-hour limit, the bar shows weekly automatically
+- **Shows the limit you have** — if your plan reports only a weekly or only a 5-hour limit, the bar shows that one, whatever the display mode
 - **Color alerts** — status bar turns yellow at 70% and red at 90%, so you can't miss it
 - **Progress bar per limit** — circle bar (`●●●○○`) on session, weekly, both, or neither
 - **Active model + context size** — `Opus 5.5 · Ctx 80K` from your latest Claude session in this workspace
 - **Reset countdown** — ticks every 30 seconds; shows `2d 6h` for long weekly windows
-- **Zero extra API calls** — passively reads Claude Code's own `/api/oauth/usage` responses via Node.js `diagnostics_channel`
-- **Bootstrap on reload** — one API call on activation (OAuth from the macOS Keychain or `~/.claude/.credentials.json`) for instant fresh data
+- **Regular checks** — asks Claude for your usage at startup, about every 5 minutes, and when you click the bar. It uses your Claude Code sign-in and never sends Claude a message
+- **Keeps your last number** — if a check fails, the bar keeps the last reading and the hover text says how old it is and why
 - **Background poll** — fetches fresh data every 5 minutes with proper `Retry-After` backoff on 429s
 - **Persisted state** — last known usage survives VS Code restarts, so you never see a blank bar at startup
-- **Click to refresh** — click the status bar to force an immediate fetch
+- **Click to refresh** — click the status bar to check now (while Claude is limiting checks, a click sends nothing)
 - **Auto-reset on expiry** — usage resets to 0% the moment the session timer hits zero
 - **Terminal fallback** — for terminal-based Claude sessions, a `statusLine` script writes to `~/.claude/usage-bar-data.json`, which the extension watches as a fallback source
 
@@ -69,41 +69,22 @@ If you're on a Claude Code subscription, you're rate-limited on a **weekly cap**
 | `W: ●●●●○○○○○○ 40% · 2d 6h` | Weekly: 40% used, resets in 2d 6h |
 | `S: 0%` | Nothing used in the current 5-hour window |
 | `W: 0%` | Nothing used in the current weekly window |
-| `$(warning) Claude: not signed in` | No Claude Code credentials on this machine — sign in to Claude Code |
+| `Claude: no limits reported` | Claude reports no usage limits for your account |
+| `$(warning) Claude: not signed in` | No Claude Code credentials on this machine and no earlier reading — sign in to Claude Code |
 | `$(hubot) Opus 5.5 · Ctx 80K` | Model and context size of the latest Claude reply in this workspace |
 | **Yellow background** | ≥ 70% used |
 | **Red background** | ≥ 90% used |
 
 **Hover** the status bar for a full breakdown of all limits (session, weekly, Sonnet-specific, extra usage).
-**Click** to force an immediate refresh.
+**Click** to check now.
 
 ---
 
 ## How It Works
 
-Claude Code (the VS Code extension) and Claude Usage Bar both run inside the same **VS Code extension-host Node.js process**. That means this extension can use Node's built-in [`diagnostics_channel`](https://nodejs.org/api/diagnostics_channel.html) to observe HTTP traffic that Claude Code itself makes to Anthropic.
+The extension asks Anthropic's `/api/oauth/usage` endpoint for your usage itself: at startup, about every 5 minutes, and when you click the bar. It signs in with Claude Code's OAuth token, read from the macOS Keychain or `~/.claude/.credentials.json`. If Claude says to slow down, it waits before asking again.
 
-When Claude Code calls `/api/oauth/usage` as part of its own UI rendering, the extension reads the response body passively — **zero extra network calls, zero extra auth**.
-
-On activation, a single bootstrap call fetches fresh data immediately using Claude Code's OAuth credentials — the macOS Keychain, or `~/.claude/.credentials.json` on Linux / Windows / remote hosts. After that, every update flows in via passive interception.
-
-```
-┌──────────────────────────────────────────┐
-│  VS Code Extension Host (Node.js)        │
-│                                          │
-│  ┌──────────────┐     ┌───────────────┐  │
-│  │ Claude Code  │────▶│  diagnostics_ │  │
-│  │  extension   │     │    channel    │  │
-│  └──────────────┘     └───────┬───────┘  │
-│         │                     │          │
-│         ▼                     ▼          │
-│   /api/oauth/usage     Claude Usage Bar  │
-│   (Anthropic API)        reads payload   │
-└──────────────────────────────────────────┘
-                                │
-                                ▼
-                        Status bar update
-```
+It also picks up Claude Code's own usage requests when it sees them. Both extensions can run in the same VS Code extension-host process, where Node's [`diagnostics_channel`](https://nodejs.org/api/diagnostics_channel.html) lets this one read the reply.
 
 For terminal-based Claude sessions, a `statusLine` script writes rate-limit data to `~/.claude/usage-bar-data.json`; the extension watches that file as a secondary source so you still see accurate usage even when you're not using the VS Code panel.
 
@@ -124,7 +105,7 @@ code --install-extension HarshAgarwal1012.claude-usage-bar
 Download the latest `.vsix` from [Releases](https://github.com/Harsh1210/claude-usage-bar/releases), then:
 
 ```bash
-code --install-extension claude-usage-bar-0.4.1.vsix
+code --install-extension claude-usage-bar-0.4.2.vsix
 ```
 
 ---
@@ -142,7 +123,7 @@ All settings live under `claudeUsageBar.*` in VS Code settings:
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `claudeUsageBar.displayMode` | `session` \| `weekly` \| `both` | `session` | Which rate limit(s) to show in the status bar. Without a 5-hour limit, weekly is always shown |
+| `claudeUsageBar.displayMode` | `session` \| `weekly` \| `both` | `session` | Which rate limit(s) to show in the status bar. If your plan reports only one, that one is shown |
 | `claudeUsageBar.progressBar` | `both` \| `session` \| `weekly` \| `none` | `both` | Which limits show a progress bar next to the percentage |
 | `claudeUsageBar.showSessionInfo` | `boolean` | `true` | Show the active model and context size (`Opus 5.5 · Ctx 80K`) |
 | `claudeUsageBar.showProgressBar` | `boolean` | `true` | _Deprecated_ — use `progressBar`; still honoured until `progressBar` is set |
@@ -155,7 +136,7 @@ Access via Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`):
 
 | Command | Description |
 |---|---|
-| `Claude Usage: Refresh Rate Limit` | Force an immediate fetch and redraw the status bar |
+| `Claude Usage: Refresh Rate Limit` | Check usage now and redraw the status bar (sends nothing while Claude is limiting checks) |
 | `Claude Usage: Switch Display Mode (Session / Weekly / Both)` | Cycle display mode without opening settings (persists to settings) |
 
 ---
@@ -164,11 +145,20 @@ Access via Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`):
 
 - **Model / context** reflect the last Claude *reply* — after `/model` the item updates on the next reply. With several sessions open in one folder, the most recently active one is shown.
 - **Claude AI login required** — API-key auth for Claude Code is not supported (the usage endpoint is OAuth-scoped)
-- Usage refreshes **when Claude Code itself fetches usage data** (on panel open or explicit refresh) — not after every prompt you send. Click the status bar for an immediate refresh if you need fresher numbers.
+- Usage is checked **about every 5 minutes**, not after every prompt you send. The extension makes its own checks, and also picks up Claude Code's own usage requests when it sees them. Click the status bar to check sooner; while Claude is limiting checks, the bar keeps the last number.
 
 ---
 
 ## Release Notes
+
+### 0.4.2
+- **Honest wording** — the extension makes its own usage checks, and the description and README now say so. It never sends Claude a message
+- **A failed check keeps your last number** — the hover text shows how old it is and why the check failed. A click while Claude is limiting checks sends nothing
+- **No more false 0%** — a reply without usage data changes nothing
+- **Accounts with no limits** see `Claude: no limits reported`, and `weekly` mode shows the session limit when there is no weekly one
+- **Bad terminal data is ignored** — expired or non-numeric values no longer reach the bar
+
+After upgrading, the bar says `Waiting for Claude...` until the first successful check.
 
 ### 0.4.1
 - **Weekly only on plans without a 5-hour limit** — when Claude reports no 5-hour window, the bar shows weekly usage instead of a meaningless `S: 0%`

@@ -1,8 +1,8 @@
 {
   "name": "claude-usage-bar",
   "displayName": "Claude Usage Bar",
-  "description": "Shows your Claude Code rate limit usage in the VS Code status bar via statusLine integration — session %, reset countdown, and color alerts. Zero API calls.",
-  "version": "0.4.1",
+  "description": "Shows your Claude Code usage limits in the VS Code status bar: percentage used, reset countdown and color alerts. Checks your usage about every 5 minutes and never sends Claude a message.",
+  "version": "0.4.2",
   "publisher": "HarshAgarwal1012",
   "repository": {
     "type": "git",
@@ -35,7 +35,7 @@
           "default": "session",
           "enumDescriptions": [
             "Show session (5-hour) rate limit, or weekly if your plan has no 5-hour limit",
-            "Show weekly (7-day) rate limit",
+            "Show weekly (7-day) rate limit, or session if your plan has no weekly limit",
             "Show both session and weekly limits"
           ],
           "description": "Which rate limit to display in the status bar"
