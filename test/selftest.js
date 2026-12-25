@@ -28,13 +28,19 @@ require("https").request = (opts, cb) => {
   const req = new EventEmitter();
   // Like Node: destroying a request with no reply yet emits "error".
   req.destroy = (err) => req.emit("error", err || new Error("socket hang up"));
+  // Node announces every request and reply on diagnostics_channel, the extension's own included.
+  req.path = opts.path;
+  req.getHeader = () => opts.hostname;
+  const announce = (name, message) => require("diagnostics_channel").channel(name).publish(message);
   req.end = () => {
+    announce("http.client.request.start", { request: req });
     if (apiFault === "timeout") return req.emit("timeout");
     if (apiFault === "error") return req.emit("error", new Error("getaddrinfo ENOTFOUND"));
     const res = new EventEmitter();
     res.statusCode = apiStatus;
     res.headers = apiHeaders;
     res.complete = false;
+    announce("http.client.response.finish", { request: req, response: res });
     cb(res);
     res.emit("data", apiBody);
     if (apiFault === "stall") req.emit("timeout");
@@ -101,6 +107,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const refresh = () => commands["claudeUsageBar.refresh"]();
 const BAR = /[●○]{10}/;
 const NO_DATA = /Claude's reply had no usage data\./;
+
+/** Another caller in this process asks for usage and gets `body` back. */
+async function interceptReply(body) {
+  const http = require("http");
+  const server = http.createServer((q, r) => r.end(body));
+  await new Promise((r) => server.listen(0, r));
+  await new Promise((resolve, reject) => {
+    const req = http.request({ port: server.address().port, path: "/api/oauth/usage", headers: { host: "api.anthropic.com" } }, (res) => res.on("data", () => {})); // like axios
+    req.on("close", resolve);
+    req.on("error", reject);
+    req.end();
+  });
+  server.close();
+}
 
 // Restarts the extension (fresh module) with the given globalState, returns its usage item.
 let ctx;
@@ -299,16 +319,7 @@ async function main() {
 
   // diagnostics_channel intercept on a real HTTP round-trip: parses the body AND
   // leaves Node's own 'end' handler working (it threw when called without `this`).
-  const http = require("http");
-  const server = http.createServer((q, r) => r.end(JSON.stringify({ five_hour: { utilization: 42.0 } })));
-  await new Promise((r) => server.listen(0, r));
-  await new Promise((resolve, reject) => {
-    const req = http.request({ port: server.address().port, path: "/api/oauth/usage", headers: { host: "api.anthropic.com" } }, (res) => res.on("data", () => {})); // like axios
-    req.on("close", resolve);
-    req.on("error", reject);
-    req.end();
-  });
-  server.close();
+  await interceptReply(JSON.stringify({ five_hour: { utilization: 42.0 } }));
   assert.match(seg("S:"), / 42%/, `intercept: expected 42%, got "${usage.text}"`);
 
   // #10 / #12 — model + context from the newest transcript, sidechain/synthetic skipped.
@@ -455,6 +466,55 @@ async function main() {
   assert.match(item.text, /W: .* 50%/);
   Date.now = realNow;
   fs.unlinkSync(dataFile);
+
+  // Past 100% the bar is full and the number is the real one, on the reply and after a restart.
+  fs.writeFileSync(credsFile, creds);
+  apiStatus = 200;
+  apiBody = JSON.stringify({ seven_day: { utilization: 120.0, resets_at: future } });
+  const over = {};
+  assert.doesNotThrow(() => { item = freshStart(over); }, "120% reply");
+  assert.match(item.text, /W: ●{10} 120% /);
+  apiStatus = 503;
+  assert.doesNotThrow(() => { item = freshStart(over); }, "restart with a saved 120%");
+  assert.match(item.text, /W: ●{10} 120% /);
+
+  // Another caller's unreadable reply (say, compressed) says nothing about our check.
+  apiStatus = 200;
+  apiBody = JSON.stringify({ seven_day: { utilization: 29.0, resets_at: future } });
+  refresh();
+  for (const bad of ["\u001f\u008b not text", '{"error":{}}']) {
+    await interceptReply(bad);
+    assert.match(item.text, / 29% /, bad);
+    assert.doesNotMatch(item.tooltip, NO_DATA, `intercepted ${bad}`);
+  }
+  // The own check is intercepted too, and still records its own bad reply.
+  const seen = logs.length;
+  apiBody = "<html>";
+  refresh();
+  assert.ok(logs.slice(seen).some((l) => l.includes("Usage API response: 200")), "own check is intercepted");
+  assert.match(item.tooltip, NO_DATA);
+
+  // A click during a rate-limit wait says why, even after a newer reading cleared the reason.
+  apiStatus = 429;
+  apiHeaders = { "retry-after": "600" };
+  refresh();
+  await interceptReply(JSON.stringify({ seven_day: { utilization: 31.0, resets_at: future } }));
+  assert.doesNotMatch(item.tooltip, /limiting/);
+  const asked = apiCalls;
+  refresh();
+  assert.equal(apiCalls, asked, "nothing is sent during the wait");
+  assert.match(item.text, / 31% /);
+  assert.match(item.tooltip, /Claude is limiting usage checks\. Trying again in 10m\./);
+  apiStatus = 200;
+  apiHeaders = {};
+
+  // Limits reported but none with a readable percentage: not a reading.
+  apiBody = JSON.stringify({ seven_day: { utilization: 29.0, resets_at: future } });
+  item = freshStart({});
+  apiBody = '{"five_hour":{"utilization":"12"},"seven_day":{"used":3}}';
+  refresh();
+  assert.match(item.text, / 29% /, `unreadable limits: number must stay, got "${item.text}"`);
+  assert.match(item.tooltip, NO_DATA);
 
   ctx.subscriptions.forEach((d) => d.dispose());
   console.log("selftest: all checks passed");

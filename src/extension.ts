@@ -85,7 +85,7 @@ export function activate(context: vscode.ExtensionContext) {
   // Show the waiting message, then the saved reading over it if there is one
   rateLimitBarItem.text = "$(pulse) Waiting for Claude...";
   rateLimitBarItem.tooltip =
-    "Claude Usage Bar\n──────────────────────\nWaiting for usage data.\nSend a message in Claude to see usage.";
+    "Claude Usage Bar\n──────────────────────\nChecking your usage…";
   resetExpiredLimits();
   updateDisplay();
   rateLimitBarItem.show();
@@ -193,7 +193,7 @@ function rateLimitedReason(): string {
 function fetchUsage(): void {
   if (Date.now() < backoffUntil) {
     log("Usage check: waiting out a rate limit, not sending");
-    updateDisplay();
+    recordFailure(rateLimitedReason); // a newer reading may have cleared it
     return;
   }
 
@@ -243,7 +243,7 @@ function fetchUsage(): void {
     res.on("end", () => {
       if (res.statusCode === 200) {
         log("Usage check: got usage data");
-        processUsageResponse(body);
+        if (!processUsageResponse(body)) recordFailure(NO_USAGE_DATA);
       } else if (res.statusCode === 429) {
         // parseInt returns NaN for date-string Retry-After values ("Wed, 01 Apr ..."),
         // and Date.now() + NaN = NaN makes the backoff condition never true. Fall back to 10 min.
@@ -414,7 +414,9 @@ function tapResponseBody(res: http.IncomingMessage) {
         try {
           if (body && !parsed) {
             parsed = true;
-            processUsageResponse(body);
+            // Another caller's reply may be unreadable here (compressed), so it
+            // never records a failure: the own check does that itself
+            if (!processUsageResponse(body)) log("Intercepted reply had no usage data, ignored");
           }
         } catch {
           // never break Claude Code
@@ -465,39 +467,37 @@ function recordFailure(reason: string | (() => string)) {
 
 const NO_USAGE_DATA = "Claude's reply had no usage data.";
 
-function processUsageResponse(body: string) {
+/** Saves the reading in `body`; false if it holds none. */
+function processUsageResponse(body: string): boolean {
   try {
     const parsed = JSON.parse(body);
     log(`Intercepted usage data: ${body.slice(0, 200)}`);
 
     const isUsage = parsed !== null && typeof parsed === "object" &&
       ["five_hour", "seven_day", "seven_day_sonnet"].some((key) => key in parsed);
-    if (!isUsage) {
-      recordFailure(NO_USAGE_DATA);
-      return;
-    }
-    cachedRateLimit = {};
+    if (!isUsage) return false;
+    const reading: RateLimitInfo = {};
 
     if (Number.isFinite(parsed.five_hour?.utilization)) {
-      cachedRateLimit.fiveHour = {
+      reading.fiveHour = {
         utilization: normalizeUtilization(parsed.five_hour.utilization),
         resetsAt: parseResetsAt(parsed.five_hour.resets_at),
       };
     }
     if (Number.isFinite(parsed.seven_day?.utilization)) {
-      cachedRateLimit.sevenDay = {
+      reading.sevenDay = {
         utilization: normalizeUtilization(parsed.seven_day.utilization),
         resetsAt: parseResetsAt(parsed.seven_day.resets_at),
       };
     }
     if (Number.isFinite(parsed.seven_day_sonnet?.utilization)) {
-      cachedRateLimit.sevenDaySonnet = {
+      reading.sevenDaySonnet = {
         utilization: normalizeUtilization(parsed.seven_day_sonnet.utilization),
         resetsAt: parseResetsAt(parsed.seven_day_sonnet.resets_at),
       };
     }
     if (parsed.extra_usage) {
-      cachedRateLimit.extraUsage = {
+      reading.extraUsage = {
         isEnabled: parsed.extra_usage.is_enabled,
         monthlyLimit: parsed.extra_usage.monthly_limit,
         usedCredits: parsed.extra_usage.used_credits,
@@ -507,11 +507,17 @@ function processUsageResponse(body: string) {
       };
     }
 
+    // Limits reported but none readable is no reading; all null means no limits
+    const reported = [parsed.five_hour, parsed.seven_day, parsed.seven_day_sonnet].some((w) => w != null);
+    if (reported && !reading.fiveHour && !reading.sevenDay && !reading.sevenDaySonnet) return false;
+    cachedRateLimit = reading;
+
     saveReading(Date.now());
+    return true;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     log(`Error parsing intercepted response: ${msg}`);
-    recordFailure(NO_USAGE_DATA);
+    return false;
   }
 }
 
@@ -575,7 +581,8 @@ function readDataFile() {
     if (!usable) return;
 
     log(`Read statusLine file data (age: ${Math.floor(age)}s)`);
-    // The age shown covers every limit, so a carried one keeps the older time
+    // The age covers the 5-hour and weekly limits (Sonnet and extra usage aren't
+    // tracked separately), so a carried one keeps the older time
     saveReading(carried ? lastUpdated! : at);
   } catch {
     /* optional */
@@ -701,7 +708,8 @@ function toPct(utilization: number): number {
 
 function formatBar(utilPct: number): string {
   const barLength = 10;
-  const filled = Math.round((utilPct / 100) * barLength);
+  // Usage can pass 100%: the bar stops at full, the number doesn't
+  const filled = Math.max(0, Math.min(barLength, Math.round((utilPct / 100) * barLength)));
   const empty = barLength - filled;
   // Circles render distinctly in the VS Code status-bar UI font on every
   // platform. The prior block chars (U+2588/U+2591) looked identical in
