@@ -41,7 +41,8 @@ let pollInterval: ReturnType<typeof setTimeout> | undefined;
 let cachedRateLimit: RateLimitInfo = {};
 // Epoch ms of the reading in cachedRateLimit; undefined means there is none yet.
 let lastUpdated: number | undefined;
-let lastFailure: string | undefined;
+// Why the last check failed; a function when the wording changes as time passes.
+let lastFailure: string | (() => string) | undefined;
 let extensionContext: vscode.ExtensionContext;
 let activeDisplayMode: string = "session";
 let outputChannel: vscode.OutputChannel;
@@ -96,9 +97,9 @@ export function activate(context: vscode.ExtensionContext) {
   updateSessionInfo();
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("claudeUsageBar.refresh", () => bootstrapFetch()),
-    vscode.commands.registerCommand("claudeUsageBar.showDetails", () => bootstrapFetch()),
-    vscode.commands.registerCommand("claudeUsageBar.refreshRateLimit", () => bootstrapFetch()),
+    vscode.commands.registerCommand("claudeUsageBar.refresh", () => fetchUsage()),
+    vscode.commands.registerCommand("claudeUsageBar.showDetails", () => fetchUsage()),
+    vscode.commands.registerCommand("claudeUsageBar.refreshRateLimit", () => fetchUsage()),
     vscode.commands.registerCommand("claudeUsageBar.switchDisplayMode", () => {
       activeDisplayMode = activeDisplayMode === "session" ? "weekly" : activeDisplayMode === "weekly" ? "both" : "session";
       vscode.workspace.getConfiguration("claudeUsageBar").update("displayMode", activeDisplayMode, vscode.ConfigurationTarget.Global);
@@ -108,7 +109,7 @@ export function activate(context: vscode.ExtensionContext) {
   );
 
   // 1. Bootstrap: one API call to get fresh data immediately
-  bootstrapFetch();
+  fetchUsage();
 
   // 2. Subscribe to Node.js HTTP diagnostics to passively intercept usage calls
   installDiagnosticsIntercept();
@@ -148,7 +149,7 @@ function log(msg: string) {
   outputChannel.appendLine(`[${ts}] ${msg}`);
 }
 
-// ── Bootstrap Fetch (one call on activation) ─────────────────────
+// ── Usage Check (startup, clicks and the background poll) ────────
 
 const KEYCHAIN_SERVICE = "Claude Code-credentials";
 const ANTHROPIC_BETA = "oauth-2025-04-20";
@@ -181,12 +182,28 @@ function readOAuthToken(): string | undefined {
   }
 }
 
-function bootstrapFetch() {
+let backoffUntil = 0; // epoch ms; not saved, so the first check after startup always runs
+
+function rateLimitedReason(): string {
+  const left = (backoffUntil - Date.now()) / 1000;
+  return `Claude is limiting usage checks. Trying again ${left < 60 ? "soon" : `in ${formatDuration(left)}`}.`;
+}
+
+function fetchUsage(): void {
+  if (Date.now() < backoffUntil) {
+    log("Usage check: waiting out a rate limit, not sending");
+    updateDisplay();
+    return;
+  }
+
   const token = readOAuthToken();
   if (!token) {
-    log("Bootstrap: no Claude Code credentials found (keychain or ~/.claude/.credentials.json), skipping");
-    // Say so instead of a misleading "Usage OK" (#15). Keep last known data if we have it.
-    if (lastUpdated === undefined) {
+    log("Usage check: no Claude Code credentials found (keychain or ~/.claude/.credentials.json), skipping");
+    if (lastUpdated !== undefined) {
+      recordFailure("Not signed in to Claude Code on this machine.");
+    } else {
+      // Say so instead of a misleading "Usage OK" (#15).
+      lastFailure = undefined;
       rateLimitBarItem.text = "$(warning) Claude: not signed in";
       rateLimitBarItem.tooltip =
         "Claude Usage Bar\n──────────────────────\nNo Claude Code credentials found on this machine.\nSign in to Claude Code here, then click to refresh.";
@@ -194,7 +211,7 @@ function bootstrapFetch() {
     return;
   }
 
-  log("Bootstrap: fetching usage data...");
+  log("Usage check: fetching usage data...");
 
   const options: https.RequestOptions = {
     hostname: "api.anthropic.com",
@@ -213,71 +230,7 @@ function bootstrapFetch() {
     res.on("data", (chunk) => { if (body.length < MAX_RESPONSE_BYTES) body += chunk; });
     res.on("end", () => {
       if (res.statusCode === 200) {
-        log(`Bootstrap: got usage data`);
-        processUsageResponse(body);
-      } else {
-        log(`Bootstrap: HTTP ${res.statusCode}`);
-        recordFailure(`Usage check failed (HTTP ${res.statusCode}).`);
-      }
-    });
-  });
-  req.on("error", (err) => {
-    log(`Bootstrap: network error (${err.message}), using persisted state`);
-  });
-  req.on("timeout", () => {
-    req.destroy();
-    log("Bootstrap: timeout, using persisted state");
-  });
-  req.end();
-}
-
-// ── Background Poll ──────────────────────────────────────────────
-
-const POLL_MS = 5 * 60 * 1000; // 5 minutes
-let backoffUntil = 0;
-
-function startBackgroundPoll() {
-  const scheduleNext = () => {
-    // Add up to 1 min jitter to avoid sync with Claude Code's own polling
-    const jitter = Math.floor(Math.random() * 60_000);
-    pollInterval = setTimeout(() => {
-      backgroundFetch();
-      scheduleNext();
-    }, POLL_MS + jitter);
-  };
-  scheduleNext();
-}
-
-function backgroundFetch() {
-  // Skip if backing off from a 429
-  if (Date.now() < backoffUntil) {
-    log("Background poll: still in backoff, skipping");
-    return;
-  }
-
-  const token = readOAuthToken();
-  if (!token) return;
-
-  log("Background poll: fetching usage data...");
-
-  const options: https.RequestOptions = {
-    hostname: "api.anthropic.com",
-    path: "/api/oauth/usage",
-    method: "GET",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-      "anthropic-beta": ANTHROPIC_BETA,
-    },
-    timeout: 5000,
-  };
-
-  const req = https.request(options, (res) => {
-    let body = "";
-    res.on("data", (chunk) => { if (body.length < MAX_RESPONSE_BYTES) body += chunk; });
-    res.on("end", () => {
-      if (res.statusCode === 200) {
-        log("Background poll: got fresh data");
+        log("Usage check: got usage data");
         processUsageResponse(body);
       } else if (res.statusCode === 429) {
         // parseInt returns NaN for date-string Retry-After values ("Wed, 01 Apr ..."),
@@ -285,15 +238,39 @@ function backgroundFetch() {
         const retryAfterParsed = parseInt(res.headers["retry-after"] as string ?? "", 10);
         const retryAfter = Number.isFinite(retryAfterParsed) ? retryAfterParsed : 600;
         backoffUntil = Date.now() + (retryAfter + 30) * 1000;
-        log(`Background poll: 429, backing off ${Math.ceil(retryAfter / 60)} min`);
+        log(`Usage check: 429, backing off ${Math.ceil(retryAfter / 60)} min`);
+        recordFailure(rateLimitedReason);
       } else {
-        log(`Background poll: HTTP ${res.statusCode}`);
+        log(`Usage check: HTTP ${res.statusCode}`);
+        recordFailure(res.statusCode === 401 || res.statusCode === 403
+          ? "Sign-in expired: use Claude Code to refresh."
+          : `Usage check failed (HTTP ${res.statusCode}).`);
       }
     });
   });
-  req.on("error", () => {});
-  req.on("timeout", () => req.destroy());
+  req.on("error", (err) => {
+    log(`Usage check: network error (${err.message})`);
+    recordFailure("Couldn't reach Claude.");
+  });
+  // The "error" handler reports it, so a timeout is recorded once
+  req.on("timeout", () => req.destroy(new Error("timeout")));
   req.end();
+}
+
+// ── Background Poll ──────────────────────────────────────────────
+
+const POLL_MS = 5 * 60 * 1000; // 5 minutes
+
+function startBackgroundPoll() {
+  const scheduleNext = () => {
+    // Add up to 1 min jitter to avoid sync with Claude Code's own polling
+    const jitter = Math.floor(Math.random() * 60_000);
+    pollInterval = setTimeout(() => {
+      fetchUsage();
+      scheduleNext();
+    }, POLL_MS + jitter);
+  };
+  scheduleNext();
 }
 
 // ── Reset Expired Limits ─────────────────────────────────────────
@@ -467,14 +444,9 @@ function saveReading(at: number) {
 }
 
 /** A failed check never touches the reading — it only adds the reason to the hover text. */
-function recordFailure(reason: string) {
+function recordFailure(reason: string | (() => string)) {
   lastFailure = reason;
-  if (lastUpdated !== undefined) {
-    updateDisplay();
-    return;
-  }
-  rateLimitBarItem.text = "$(pulse) Waiting for Claude...";
-  rateLimitBarItem.tooltip = `Claude Usage Bar\n──────────────────────\n${reason}`;
+  updateDisplay();
 }
 
 const NO_USAGE_DATA = "Claude's reply had no usage data.";
@@ -741,7 +713,15 @@ function formatLimitText(
 }
 
 function updateDisplay() {
-  if (lastUpdated === undefined) return; // keep "Waiting for Claude\u2026" / "not signed in"
+  const reason = typeof lastFailure === "function" ? lastFailure() : lastFailure;
+  if (lastUpdated === undefined) {
+    // No reading: wait with the reason, or keep the startup / "not signed in" text
+    if (reason) {
+      rateLimitBarItem.text = "$(pulse) Waiting for Claude...";
+      rateLimitBarItem.tooltip = `Claude Usage Bar\n──────────────────────\n${reason}`;
+    }
+    return;
+  }
 
   // Only reported limits are drawn; each mode falls back to the other when its own is missing.
   const sessionLimit = cachedRateLimit.fiveHour;
@@ -817,7 +797,7 @@ function updateDisplay() {
 
   const age = (Date.now() - lastUpdated) / 1000;
   lines.push("", `Last updated ${age < 60 ? "just now" : `${formatDuration(age)} ago`}`);
-  if (lastFailure) lines.push(lastFailure);
+  if (reason) lines.push(reason);
 
   if (text !== rateLimitBarItem.text) log(`Status bar: ${text}`);
   rateLimitBarItem.text = text;

@@ -18,13 +18,17 @@ let apiBody = "{}";
 let apiStatus = 200;
 let apiHeaders = {};
 let apiCalls = 0;
+let apiFault; // "error" or "timeout": the request fails instead of replying
 let lastAuth;
 require("https").request = (opts, cb) => {
   lastAuth = opts.headers.Authorization;
   apiCalls++;
   const req = new EventEmitter();
-  req.destroy = () => {};
+  // Like Node: destroying a request with no reply yet emits "error".
+  req.destroy = (err) => req.emit("error", err || new Error("socket hang up"));
   req.end = () => {
+    if (apiFault === "timeout") return req.emit("timeout");
+    if (apiFault === "error") return req.emit("error", new Error("getaddrinfo ENOTFOUND"));
     const res = new EventEmitter();
     res.statusCode = apiStatus;
     res.headers = apiHeaders;
@@ -203,6 +207,67 @@ async function main() {
   config.progressBar = "weekly"; refresh();
   assert.match(seg("W:"), BAR, "explicit progressBar wins over legacy toggle");
 
+  // A failed check keeps the last number and says why.
+  apiBody = JSON.stringify({ five_hour: null, seven_day: { utilization: 29.0, resets_at: future } });
+  refresh();
+  const EXPIRED = /Sign-in expired: use Claude Code to refresh\./;
+  for (const [status, reason] of [[401, EXPIRED], [403, EXPIRED], [503, /Usage check failed \(HTTP 503\)\./]]) {
+    apiStatus = status;
+    refresh();
+    assert.match(usage.text, / 29% /, `${status}: number must stay, got "${usage.text}"`);
+    assert.match(usage.tooltip, reason, String(status));
+  }
+  apiStatus = 200;
+  for (const fault of ["error", "timeout"]) {
+    refresh(); // clears the previous reason
+    apiFault = fault;
+    const before = logs.length;
+    assert.doesNotThrow(refresh, fault);
+    assert.equal(logs.slice(before).filter((l) => l.includes("Usage check:") && !l.includes("fetching")).length, 1, `${fault}: one failure`);
+    assert.match(usage.text, / 29% /, fault);
+    assert.match(usage.tooltip, /Couldn't reach Claude\./, fault);
+    apiFault = undefined;
+  }
+
+  // A 429 starts a wait that also holds back clicks; its countdown is current whenever drawn.
+  const realNow = Date.now;
+  let offset = 0;
+  Date.now = () => realNow() + offset;
+  const redraw = () => { for (let i = 0; i < 3; i++) commands["claudeUsageBar.switchDisplayMode"](); };
+  apiStatus = 429;
+  apiHeaders = { "retry-after": "600" };
+  refresh();
+  assert.match(usage.text, / 29% /);
+  assert.match(usage.tooltip, /Claude is limiting usage checks\. Trying again in 10m\./);
+  apiStatus = 200;
+  apiHeaders = {};
+  const sent = apiCalls;
+  for (const id of ["refresh", "showDetails", "refreshRateLimit"]) commands[`claudeUsageBar.${id}`]();
+  assert.equal(apiCalls, sent, "nothing is sent during the wait");
+  offset = 300e3;
+  redraw();
+  assert.match(usage.tooltip, /Trying again in 5m\./);
+  offset = 600e3; // under a minute left
+  redraw();
+  assert.match(usage.tooltip, /Claude is limiting usage checks\. Trying again soon\./);
+  offset = 700e3; // over, and nothing has been checked since
+  redraw();
+  assert.match(usage.tooltip, /Claude is limiting usage checks\. Trying again soon\./);
+  refresh();
+  assert.equal(apiCalls, sent + 1);
+  assert.doesNotMatch(usage.tooltip, /limiting|expired|failed|reach/);
+
+  // Signed out mid-session: the number stays.
+  const credsFile = path.join(HOME, ".claude", ".credentials.json");
+  const creds = fs.readFileSync(credsFile);
+  fs.unlinkSync(credsFile);
+  refresh();
+  assert.match(usage.text, / 29% /);
+  assert.match(usage.tooltip, /Not signed in to Claude Code on this machine\./);
+  fs.writeFileSync(credsFile, creds);
+  apiBody = withSession; refresh();
+  Date.now = realNow; // only now: by the real clock the wait is still running
+
   // diagnostics_channel intercept on a real HTTP round-trip: parses the body AND
   // leaves Node's own 'end' handler working (it threw when called without `this`).
   const http = require("http");
@@ -251,6 +316,28 @@ async function main() {
   assert.match(item.tooltip, /Usage check failed \(HTTP 503\)\./);
   assert.equal(old.lastGoodText, undefined);
   assert.equal(old.lastGoodTooltip, undefined);
+
+  // No reading and rate-limited: the countdown still moves. An unreadable Retry-After means 10 minutes.
+  apiStatus = 429;
+  apiHeaders = { "retry-after": "Wed, 01 Apr 2026 00:00:00 GMT" };
+  item = freshStart({});
+  assert.equal(item.text, "$(pulse) Waiting for Claude...");
+  assert.match(item.tooltip, /Claude is limiting usage checks\. Trying again in 10m\./);
+  Date.now = () => realNow() + 300e3;
+  refresh();
+  assert.match(item.tooltip, /Trying again in 5m\./);
+  Date.now = realNow;
+  apiHeaders = {};
+
+  // "Not signed in" gives way to the reason once a later check fails differently.
+  fs.unlinkSync(credsFile);
+  item = freshStart({});
+  assert.match(item.text, /not signed in/);
+  fs.writeFileSync(credsFile, creds);
+  apiStatus = 503;
+  refresh();
+  assert.equal(item.text, "$(pulse) Waiting for Claude...");
+  assert.match(item.tooltip, /Usage check failed \(HTTP 503\)\./);
 
   // The terminal data file counts as a reading, dated by its own timestamp.
   const dataFile = path.join(HOME, ".claude", "usage-bar-data.json");
