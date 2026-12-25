@@ -8,7 +8,7 @@ import * as diagnostics_channel from "diagnostics_channel";
 import { execFileSync } from "child_process";
 
 /**
- * Claude Usage Bar v0.4.0
+ * Claude Usage Bar v0.4.1
  *
  * How it works:
  * Uses Node.js diagnostics_channel to passively observe ALL HTTP requests
@@ -60,7 +60,7 @@ export function activate(context: vscode.ExtensionContext) {
   outputChannel = vscode.window.createOutputChannel("Claude Usage Bar");
   context.subscriptions.push(outputChannel);
 
-  log("Extension activating (v0.4.0 — diagnostics_channel intercept)");
+  log("Extension activating (v0.4.1 — diagnostics_channel intercept)");
 
   // Initialize display mode from config (in-memory only after this point)
   activeDisplayMode = vscode.workspace
@@ -729,12 +729,13 @@ function formatLimitText(
 
 function updateDisplay() {
   const showSession = activeDisplayMode === "session" || activeDisplayMode === "both";
-  const showWeekly = activeDisplayMode === "weekly" || activeDisplayMode === "both";
+  // No 5-hour window reported (e.g. the Ultra plan has no such limit): show weekly instead.
+  const sessionLimit = cachedRateLimit.fiveHour;
+  const showWeekly = activeDisplayMode !== "session" || !sessionLimit;
 
-  // Once a response arrived, a missing window means nothing used yet: show 0%,
+  // Once a response arrived, a missing weekly window means nothing used yet: show 0%,
   // never a vague "Usage OK" that hides the number (#16).
   const zero = hasData ? { utilization: 0, resetsAt: undefined } : undefined;
-  const sessionLimit = cachedRateLimit.fiveHour ?? zero;
   const weeklyLimit =
     cachedRateLimit.sevenDay ?? cachedRateLimit.sevenDaySonnet ?? zero;
 

@@ -106,11 +106,43 @@ async function main() {
   assert.doesNotMatch(usage.text, /100%/);
   assert.match(seg("W:"), / 29% /, `expected 29%, got "${usage.text}"`);
 
-  // #16 — a response without a session window shows 0%, not "Usage OK".
-  apiBody = JSON.stringify({ five_hour: null, seven_day: { utilization: 19.0 } });
+  // Plans without a 5-hour limit (five_hour: null) show weekly only, in every display mode.
+  const withSession = apiBody;
+  apiBody = JSON.stringify({ five_hour: null, seven_day: { utilization: 19.0, resets_at: future } });
+  for (const mode of ["both", "session", "weekly"]) {
+    while (config.displayMode !== mode) commands["claudeUsageBar.switchDisplayMode"]();
+    refresh();
+    assert.match(usage.text, /W: .* 19% /, `${mode}: expected weekly, got "${usage.text}"`);
+    assert.doesNotMatch(usage.text + usage.tooltip, /S:|5h/, `${mode}: no 5-hour limit`);
+  }
+
+  // Plans that still have it: session mode shows the session only.
+  apiBody = withSession;
+  while (config.displayMode !== "session") commands["claudeUsageBar.switchDisplayMode"]();
   refresh();
-  assert.match(seg("S:"), / 0%/, `#16: expected S: 0%, got "${usage.text}"`);
+  assert.match(seg("S:"), / 1% /);
+  assert.doesNotMatch(usage.text, /W:/);
+
+  // Session mode, no 5-hour window: weekly drives the colour; utilization: null counts as none.
+  apiBody = JSON.stringify({ five_hour: null, seven_day: { utilization: 95.0 } });
+  refresh();
+  assert.equal(usage.backgroundColor.id, "statusBarItem.errorBackground");
+  apiBody = JSON.stringify({ five_hour: { utilization: null }, seven_day: { utilization: 19.0 } });
+  refresh();
+  assert.match(usage.text, /W: .* 19%/);
+  assert.doesNotMatch(usage.text, /S:/);
+  config.progressBar = "session"; refresh();
+  assert.match(usage.text, /W: 19%/);
+  assert.doesNotMatch(usage.text, BAR);
+  delete config.progressBar; apiBody = withSession;
+  while (config.displayMode !== "both") commands["claudeUsageBar.switchDisplayMode"]();
+
+  // #16 — a response with no windows at all shows 0%, not "Usage OK".
+  apiBody = JSON.stringify({ five_hour: null, seven_day: null });
+  refresh();
+  assert.match(seg("W:"), / 0%/, `#16: expected W: 0%, got "${usage.text}"`);
   assert.doesNotMatch(usage.text, /Usage OK/);
+  apiBody = withSession; refresh();
 
   // #9 — progress bar per limit.
   assert.match(seg("S:"), BAR); assert.match(seg("W:"), BAR); // default "both"
