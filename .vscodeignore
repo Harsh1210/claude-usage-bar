@@ -7,3 +7,5 @@ tsconfig.json
 skills-lock.json
 **/.git/
 test/
+graphify-out/
+.superpowers/

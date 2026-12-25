@@ -18,7 +18,7 @@ Live session + weekly progress · color alerts at 70% / 90% · reset countdowns 
 
 ## Why
 
-If you're on a Claude Code subscription, you're rate-limited on both a **5-hour session window** and a **weekly cap**. Claude's own panel surfaces this — but only when you open it. The moment you're heads-down coding in VS Code, you have no idea whether you're at 20% of your session or 95% and about to get cut off mid-refactor.
+If you're on a Claude Code subscription, you're rate-limited on a **weekly cap** and, on most plans, a **5-hour session window**. Claude's own panel surfaces this — but only when you open it. The moment you're heads-down coding in VS Code, you have no idea whether you're at 20% of your session or 95% and about to get cut off mid-refactor.
 
 **Claude Usage Bar** puts your real-time usage in the VS Code status bar so you can glance at it like any other dev metric. And it does it **without making a single extra API call** — it passively intercepts Claude Code's own usage responses via Node.js `diagnostics_channel`.
 
@@ -45,6 +45,7 @@ If you're on a Claude Code subscription, you're rate-limited on both a **5-hour 
 - **Live usage bar** — `S: ████████░░ 82% · 1h 12m` in the status bar, always visible
 - **Session (5h) and weekly (7d) limits** tracked separately, with per-limit hover breakdown
 - **Display mode** — show session, weekly, or both via settings or a one-keystroke toggle
+- **Weekly only when that's all there is** — if your plan has no 5-hour limit (e.g. Ultra), the bar shows weekly automatically
 - **Color alerts** — status bar turns yellow at 70% and red at 90%, so you can't miss it
 - **Progress bar per limit** — circle bar (`●●●○○`) on session, weekly, both, or neither
 - **Active model + context size** — `Opus 5.5 · Ctx 80K` from your latest Claude session in this workspace
@@ -66,7 +67,7 @@ If you're on a Claude Code subscription, you're rate-limited on both a **5-hour 
 | `S: ●●●●●●●●○○ 82% · 1h 12m` | Session: 82% used, resets in 1h 12m |
 | `S: 82% · 1h 12m` | Same thing, without the bar (`progressBar: "none"`) |
 | `W: ●●●●○○○○○○ 40% · 2d 6h` | Weekly: 40% used, resets in 2d 6h |
-| `S: 0%` | Nothing used in the current 5-hour window |
+| `W: 0%` | Nothing used in the current weekly window |
 | `$(warning) Claude: not signed in` | No Claude Code credentials on this machine — sign in to Claude Code |
 | `$(hubot) Opus 5.5 · Ctx 80K` | Model and context size of the latest Claude reply in this workspace |
 | **Yellow background** | ≥ 70% used |
@@ -122,7 +123,7 @@ code --install-extension HarshAgarwal1012.claude-usage-bar
 Download the latest `.vsix` from [Releases](https://github.com/Harsh1210/claude-usage-bar/releases), then:
 
 ```bash
-code --install-extension claude-usage-bar-0.4.0.vsix
+code --install-extension claude-usage-bar-0.4.1.vsix
 ```
 
 ---
@@ -140,7 +141,7 @@ All settings live under `claudeUsageBar.*` in VS Code settings:
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `claudeUsageBar.displayMode` | `session` \| `weekly` \| `both` | `session` | Which rate limit(s) to show in the status bar |
+| `claudeUsageBar.displayMode` | `session` \| `weekly` \| `both` | `session` | Which rate limit(s) to show in the status bar. Without a 5-hour limit, weekly is always shown |
 | `claudeUsageBar.progressBar` | `both` \| `session` \| `weekly` \| `none` | `both` | Which limits show a progress bar next to the percentage |
 | `claudeUsageBar.showSessionInfo` | `boolean` | `true` | Show the active model and context size (`Opus 5.5 · Ctx 80K`) |
 | `claudeUsageBar.showProgressBar` | `boolean` | `true` | _Deprecated_ — use `progressBar`; still honoured until `progressBar` is set |
@@ -167,6 +168,9 @@ Access via Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`):
 ---
 
 ## Release Notes
+
+### 0.4.1
+- **Weekly only on plans without a 5-hour limit** — when Claude reports no 5-hour window (e.g. Ultra), the bar shows weekly usage instead of a meaningless `S: 0%`
 
 ### 0.4.0
 - **Linux, Windows & remote hosts** — reads `~/.claude/.credentials.json` when there's no macOS Keychain ([#11](https://github.com/Harsh1210/claude-usage-bar/issues/11), [#15](https://github.com/Harsh1210/claude-usage-bar/issues/15))
