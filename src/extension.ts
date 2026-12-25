@@ -729,7 +729,7 @@ function formatLimitText(
 
 function updateDisplay() {
   const showSession = activeDisplayMode === "session" || activeDisplayMode === "both";
-  // No 5-hour window reported (e.g. the Ultra plan has no such limit): show weekly instead.
+  // No 5-hour window reported (the plan has no such limit): show weekly instead.
   const sessionLimit = cachedRateLimit.fiveHour;
   const showWeekly = activeDisplayMode !== "session" || !sessionLimit;
 

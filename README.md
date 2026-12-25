@@ -45,7 +45,7 @@ If you're on a Claude Code subscription, you're rate-limited on a **weekly cap**
 - **Live usage bar** — `S: ████████░░ 82% · 1h 12m` in the status bar, always visible
 - **Session (5h) and weekly (7d) limits** tracked separately, with per-limit hover breakdown
 - **Display mode** — show session, weekly, or both via settings or a one-keystroke toggle
-- **Weekly only when that's all there is** — if your plan has no 5-hour limit (e.g. Ultra), the bar shows weekly automatically
+- **Weekly only when that's all there is** — if your plan has no 5-hour limit, the bar shows weekly automatically
 - **Color alerts** — status bar turns yellow at 70% and red at 90%, so you can't miss it
 - **Progress bar per limit** — circle bar (`●●●○○`) on session, weekly, both, or neither
 - **Active model + context size** — `Opus 5.5 · Ctx 80K` from your latest Claude session in this workspace
@@ -67,6 +67,7 @@ If you're on a Claude Code subscription, you're rate-limited on a **weekly cap**
 | `S: ●●●●●●●●○○ 82% · 1h 12m` | Session: 82% used, resets in 1h 12m |
 | `S: 82% · 1h 12m` | Same thing, without the bar (`progressBar: "none"`) |
 | `W: ●●●●○○○○○○ 40% · 2d 6h` | Weekly: 40% used, resets in 2d 6h |
+| `S: 0%` | Nothing used in the current 5-hour window |
 | `W: 0%` | Nothing used in the current weekly window |
 | `$(warning) Claude: not signed in` | No Claude Code credentials on this machine — sign in to Claude Code |
 | `$(hubot) Opus 5.5 · Ctx 80K` | Model and context size of the latest Claude reply in this workspace |
@@ -170,7 +171,7 @@ Access via Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`):
 ## Release Notes
 
 ### 0.4.1
-- **Weekly only on plans without a 5-hour limit** — when Claude reports no 5-hour window (e.g. Ultra), the bar shows weekly usage instead of a meaningless `S: 0%`
+- **Weekly only on plans without a 5-hour limit** — when Claude reports no 5-hour window, the bar shows weekly usage instead of a meaningless `S: 0%`
 
 ### 0.4.0
 - **Linux, Windows & remote hosts** — reads `~/.claude/.credentials.json` when there's no macOS Keychain ([#11](https://github.com/Harsh1210/claude-usage-bar/issues/11), [#15](https://github.com/Harsh1210/claude-usage-bar/issues/15))
