@@ -8,6 +8,7 @@
 
 Live session + weekly progress · color alerts at 70% / 90% · reset countdowns · never sends Claude a message.
 
+[![Open VSX Version](https://img.shields.io/open-vsx/v/HarshAgarwal1012/claude-usage-bar?label=Open%20VSX&color=A60EE5)](https://open-vsx.org/extension/HarshAgarwal1012/claude-usage-bar)
 [![VS Code Marketplace Version](https://img.shields.io/visual-studio-marketplace/v/HarshAgarwal1012.claude-usage-bar?label=marketplace&color=007ACC)](https://marketplace.visualstudio.com/items?itemName=HarshAgarwal1012.claude-usage-bar)
 [![Installs](https://img.shields.io/visual-studio-marketplace/i/HarshAgarwal1012.claude-usage-bar)](https://marketplace.visualstudio.com/items?itemName=HarshAgarwal1012.claude-usage-bar)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -91,17 +92,18 @@ For terminal-based Claude sessions: if you have your own `statusLine` script tha
 
 ## Install
 
-### From the VS Code Marketplace (recommended)
+The newest version is on [Open VSX](https://open-vsx.org/extension/HarshAgarwal1012/claude-usage-bar) and [GitHub Releases](https://github.com/Harsh1210/claude-usage-bar/releases/latest). The VS Code Marketplace currently has an older version (0.3.5).
 
-Search for **Claude Usage Bar** in the Extensions panel (`Ctrl+Shift+X` / `Cmd+Shift+X`) and click **Install**, or:
+### Cursor, VSCodium and other Open VSX editors
 
-```bash
-code --install-extension HarshAgarwal1012.claude-usage-bar
-```
+Search for **Claude Usage Bar** in the Extensions panel (`Ctrl+Shift+X` / `Cmd+Shift+X`) and click **Install**.
 
-### From a `.vsix` file
+### VS Code
 
-Download the latest `.vsix` from [Releases](https://github.com/Harsh1210/claude-usage-bar/releases), then:
+VS Code doesn't install from Open VSX directly, so use the `.vsix` file:
+
+1. Download it from [GitHub Releases](https://github.com/Harsh1210/claude-usage-bar/releases/latest) or [Open VSX](https://open-vsx.org/extension/HarshAgarwal1012/claude-usage-bar).
+2. Run **Extensions: Install from VSIX…** from the Command Palette and pick the file, or:
 
 ```bash
 code --install-extension claude-usage-bar-0.4.2.vsix
