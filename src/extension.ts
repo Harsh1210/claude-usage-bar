@@ -443,6 +443,11 @@ function normalizeUtilization(value: number): number {
   return value / 100;
 }
 
+/** True only for a real number: a string or null from outside data never counts. */
+function isNumber(value: unknown): value is number {
+  return Number.isFinite(value);
+}
+
 /** Stores the reading in cachedRateLimit, taken at `at` (epoch ms), and draws it. */
 function saveReading(at: number) {
   lastUpdated = at;
@@ -495,7 +500,7 @@ function processUsageResponse(body: string) {
         isEnabled: parsed.extra_usage.is_enabled,
         monthlyLimit: parsed.extra_usage.monthly_limit,
         usedCredits: parsed.extra_usage.used_credits,
-        utilization: parsed.extra_usage.utilization != null
+        utilization: isNumber(parsed.extra_usage.utilization)
           ? normalizeUtilization(parsed.extra_usage.utilization)
           : undefined,
       };
@@ -546,22 +551,25 @@ function readDataFile() {
     const age = Date.now() / 1000 - parsed.timestamp;
     if (age > 6 * 3600) return; // too old
 
+    // Not newer than the current reading: applying it could only undo or re-date that
+    if (lastUpdated !== undefined && parsed.timestamp * 1000 <= lastUpdated) return;
+
     // statusLine format uses used_percentage (0-100), convert to 0-1
-    if (parsed.rate_limits?.five_hour) {
-      cachedRateLimit.fiveHour = {
-        utilization: parsed.rate_limits.five_hour.used_percentage / 100,
-        resetsAt: parsed.rate_limits.five_hour.resets_at,
-      };
+    let usable = false;
+    for (const [key, window] of [
+      ["fiveHour", parsed.rate_limits?.five_hour],
+      ["sevenDay", parsed.rate_limits?.seven_day],
+    ] as const) {
+      const resetsAt = parseResetsAt(window?.resets_at);
+      const expired = resetsAt !== undefined && resetsAt <= Date.now() / 1000;
+      if (!isNumber(window?.used_percentage) || expired) continue;
+      cachedRateLimit[key] = { utilization: window.used_percentage / 100, resetsAt };
+      usable = true;
     }
-    if (parsed.rate_limits?.seven_day) {
-      cachedRateLimit.sevenDay = {
-        utilization: parsed.rate_limits.seven_day.used_percentage / 100,
-        resetsAt: parsed.rate_limits.seven_day.resets_at,
-      };
-    }
+    if (!usable) return;
 
     log(`Read statusLine file data (age: ${Math.floor(age)}s)`);
-    if (parsed.rate_limits) saveReading(parsed.timestamp * 1000);
+    saveReading(parsed.timestamp * 1000);
   } catch {
     /* optional */
   }
@@ -795,10 +803,11 @@ function updateDisplay() {
   }
   if (cachedRateLimit.extraUsage) {
     const eu = cachedRateLimit.extraUsage;
-    if (eu.usedCredits != null && eu.monthlyLimit != null) {
+    // Checked here as well as on parse: the saved reading is drawn without being parsed
+    if (isNumber(eu.usedCredits) && isNumber(eu.monthlyLimit)) {
       lines.push(
         `Extra usage:    $${eu.usedCredits.toFixed(0)}/$${eu.monthlyLimit}` +
-          (eu.utilization != null ? ` (${toPct(eu.utilization)}%)` : "")
+          (isNumber(eu.utilization) ? ` (${toPct(eu.utilization)}%)` : "")
       );
     }
   }

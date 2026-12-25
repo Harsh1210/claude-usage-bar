@@ -204,6 +204,19 @@ async function main() {
   refresh();
   assert.match(usage.tooltip, /Extra usage: +\$3\/\$50$/m);
   assert.doesNotMatch(usage.text + usage.tooltip, /NaN|\b0%|S:/);
+  // Non-numeric extra usage: drop the line, or just the percentage; the number stays.
+  const extra = (bad) => JSON.stringify({ seven_day: { utilization: 19.0 }, extra_usage: { is_enabled: true, monthly_limit: 50, used_credits: 3, utilization: 6.0, ...bad } });
+  for (const bad of [{ used_credits: "3" }, { monthly_limit: "50" }]) {
+    apiBody = extra(bad);
+    assert.doesNotThrow(refresh, JSON.stringify(bad));
+    assert.match(usage.text, /W: .* 19%/);
+    assert.doesNotMatch(usage.tooltip, /Extra usage|NaN|no usage data/, JSON.stringify(bad));
+  }
+  for (const utilization of ["?", "50"]) {
+    apiBody = extra({ utilization });
+    refresh();
+    assert.match(usage.tooltip, /Extra usage: +\$3\/\$50$/m, `utilization ${utilization}`);
+  }
   apiBody = withSession; refresh();
 
   // #9 — progress bar per limit.
@@ -325,6 +338,18 @@ async function main() {
   item = freshStart(saved(Date.now() - HOUR));
   assert.match(item.text, /W: .* 0%/);
 
+  // Bad extra usage already in saved state must not break startup.
+  const savedExtra = (bad) => {
+    const state = saved(Date.now() + 3 * HOUR);
+    state.lastReading.rateLimit.extraUsage = { isEnabled: true, monthlyLimit: 50, usedCredits: 3, utilization: 0.06, ...bad };
+    return state;
+  };
+  assert.doesNotThrow(() => { item = freshStart(savedExtra({ usedCredits: "3" })); });
+  assert.match(item.text, /W: .* 29% /);
+  assert.doesNotMatch(item.tooltip, /Extra usage/);
+  item = freshStart(savedExtra({ utilization: "?" }));
+  assert.match(item.tooltip, /Extra usage: +\$3\/\$50$/m);
+
   // No reading: waiting, with the reason. Text saved by older versions is dropped.
   const old = { lastGoodText: "$(pulse) W: 0%", lastGoodTooltip: "old" };
   item = freshStart(old);
@@ -369,6 +394,48 @@ async function main() {
   fs.unlinkSync(path.join(HOME, ".claude", ".credentials.json"));
   item = freshStart(saved(Date.now() + 3 * HOUR));
   assert.match(item.text, /W: .* 29% /);
+
+  // Terminal file: only windows with a finite percentage and a reset still ahead count.
+  const now = () => Date.now() / 1000;
+  const week = { used_percentage: 40, resets_at: now() + 3 * 3600 };
+  const fromData = (rate_limits, state = {}, timestamp = now()) => {
+    fs.writeFileSync(dataFile, JSON.stringify({ timestamp, rate_limits }));
+    return freshStart(state);
+  };
+  for (const five_hour of [{ used_percentage: null }, {}, { used_percentage: "12" }]) {
+    item = fromData({ five_hour, seven_day: week });
+    assert.match(item.text, /W: .* 40% /, JSON.stringify(five_hour));
+    assert.doesNotMatch(item.text + item.tooltip, /S:|5h|NaN/, JSON.stringify(five_hour));
+  }
+  const expired = { used_percentage: 93, resets_at: now() - 60 };
+  item = fromData({ five_hour: expired, seven_day: week });
+  assert.match(item.text, /W: .* 40% /);
+  assert.doesNotMatch(item.text, /93%|S:/);
+  // Neither window usable: nothing changes.
+  for (const limits of [{ five_hour: expired, seven_day: {} }, null]) {
+    const state = {};
+    item = fromData(limits, state);
+    assert.match(item.text, /not signed in/, JSON.stringify(limits));
+    assert.equal(state.lastReading, undefined);
+  }
+  // ...including an earlier reading, its age and the failure reason.
+  const unchanged = () => {
+    assert.match(item.text, / 29% /);
+    assert.match(item.tooltip, /Last updated 2h 0m ago/);
+    assert.match(item.tooltip, /Not signed in/);
+  };
+  item = fromData({ five_hour: expired }, saved(Date.now() + 3 * HOUR));
+  unchanged();
+  // A usable window updates only itself.
+  item = fromData({ five_hour: { used_percentage: 12 } }, saved(Date.now() + 3 * HOUR));
+  assert.match(item.text, /S: 12% .*W: .* 29% /);
+  // A file older than the reading is ignored, and so is one with the same time.
+  item = fromData({ seven_day: week }, saved(Date.now() + 3 * HOUR), now() - 3 * 3600);
+  unchanged();
+  const same = saved(Date.now() + 3 * HOUR);
+  item = fromData({ seven_day: week }, same, same.lastReading.at / 1000);
+  unchanged();
+  fs.unlinkSync(dataFile);
 
   ctx.subscriptions.forEach((d) => d.dispose());
   console.log("selftest: all checks passed");
