@@ -18,7 +18,9 @@ let apiBody = "{}";
 let apiStatus = 200;
 let apiHeaders = {};
 let apiCalls = 0;
-let apiFault; // "error" or "timeout": the request fails instead of replying
+// "error" / "timeout": the request fails instead of replying.
+// "drop" / "stall": the reply is cut off after some data, by a disconnect or by the timeout.
+let apiFault;
 let lastAuth;
 require("https").request = (opts, cb) => {
   lastAuth = opts.headers.Authorization;
@@ -32,9 +34,17 @@ require("https").request = (opts, cb) => {
     const res = new EventEmitter();
     res.statusCode = apiStatus;
     res.headers = apiHeaders;
+    res.complete = false;
     cb(res);
     res.emit("data", apiBody);
-    res.emit("end");
+    if (apiFault === "stall") req.emit("timeout");
+    if (apiFault !== "drop" && apiFault !== "stall") {
+      res.complete = true;
+      res.emit("end");
+    } else {
+      res.emit("aborted");
+    }
+    res.emit("close"); // Node 18, 20 and 26 all close an incomplete reply without "end"
   };
   return req;
 };
@@ -218,15 +228,21 @@ async function main() {
     assert.match(usage.tooltip, reason, String(status));
   }
   apiStatus = 200;
-  for (const fault of ["error", "timeout"]) {
+  // The cut-off data says 77%, so it would show if it were ever used.
+  const cutOff = JSON.stringify({ seven_day: { utilization: 77.0, resets_at: future } });
+  const goodBody = apiBody;
+  for (const fault of ["error", "timeout", "drop", "stall"]) {
     refresh(); // clears the previous reason
+    assert.doesNotMatch(usage.tooltip, /reach/, `${fault}: a whole reply records nothing`);
     apiFault = fault;
+    apiBody = cutOff;
     const before = logs.length;
     assert.doesNotThrow(refresh, fault);
     assert.equal(logs.slice(before).filter((l) => l.includes("Usage check:") && !l.includes("fetching")).length, 1, `${fault}: one failure`);
     assert.match(usage.text, / 29% /, fault);
     assert.match(usage.tooltip, /Couldn't reach Claude\./, fault);
     apiFault = undefined;
+    apiBody = goodBody;
   }
 
   // A 429 starts a wait that also holds back clicks; its countdown is current whenever drawn.

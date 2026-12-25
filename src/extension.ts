@@ -225,7 +225,18 @@ function fetchUsage(): void {
     timeout: 5000,
   };
 
+  // A request can fail in several ways at once (timeout + cut-off reply): record one
+  let failed = false;
+  const unreachable = (why: string) => {
+    if (failed) return;
+    failed = true;
+    log(`Usage check: network error (${why})`);
+    recordFailure("Couldn't reach Claude.");
+  };
+
   const req = https.request(options, (res) => {
+    // A reply cut off mid-body never emits "end", only "close" with complete=false
+    res.on("close", () => { if (!res.complete) unreachable("reply cut off"); });
     let body = "";
     res.on("data", (chunk) => { if (body.length < MAX_RESPONSE_BYTES) body += chunk; });
     res.on("end", () => {
@@ -248,11 +259,8 @@ function fetchUsage(): void {
       }
     });
   });
-  req.on("error", (err) => {
-    log(`Usage check: network error (${err.message})`);
-    recordFailure("Couldn't reach Claude.");
-  });
-  // The "error" handler reports it, so a timeout is recorded once
+  req.on("error", (err) => unreachable(err.message));
+  // The "error" handler reports it
   req.on("timeout", () => req.destroy(new Error("timeout")));
   req.end();
 }
